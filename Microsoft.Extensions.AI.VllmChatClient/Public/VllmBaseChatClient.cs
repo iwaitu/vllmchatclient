@@ -2616,7 +2616,9 @@ namespace Microsoft.Extensions.AI
                 ToolChoice = chatRequest.ToolChoice is VllmOpenAIToolChoice { Function: { } function }
                     ? new VllmResponsesFunctionToolChoice { Name = function.Name }
                     : chatRequest.ToolChoice,
-                ResponseFormat = chatRequest.ResponseFormat,
+                Text = chatRequest.ResponseFormat is { } format
+                    ? new VllmResponsesTextOptions { Format = ToResponsesTextFormat(format) }
+                    : null,
                 Reasoning = chatRequest.Reasoning,
                 Temperature = chatRequest.Temperature ?? chatRequest.Options?.temperature,
                 TopP = chatRequest.TopP ?? chatRequest.Options?.top_p,
@@ -2642,6 +2644,24 @@ namespace Microsoft.Extensions.AI
             }
 
             return responseRequest;
+        }
+
+        private protected static VllmResponsesTextFormat ToResponsesTextFormat(JsonElement chatFormat)
+        {
+            var type = chatFormat.TryGetProperty("type", out var typeElement) ? typeElement.GetString() ?? "json_object" : "json_object";
+            if (type == "json_schema" && chatFormat.TryGetProperty("json_schema", out var schema))
+            {
+                return new VllmResponsesTextFormat
+                {
+                    Type = "json_schema",
+                    Name = schema.TryGetProperty("name", out var name) ? name.GetString() : null,
+                    Description = schema.TryGetProperty("description", out var description) ? description.GetString() : null,
+                    Schema = schema.TryGetProperty("schema", out var body) ? body.Clone() : null,
+                    Strict = schema.TryGetProperty("strict", out var strict) && strict.ValueKind is JsonValueKind.True or JsonValueKind.False ? strict.GetBoolean() : null,
+                };
+            }
+
+            return new VllmResponsesTextFormat { Type = type };
         }
 
         private protected virtual VllmAnthropicMessagesRequest ToVllmAnthropicMessagesRequest(IEnumerable<ChatMessage> messages, ChatOptions? options, bool stream)

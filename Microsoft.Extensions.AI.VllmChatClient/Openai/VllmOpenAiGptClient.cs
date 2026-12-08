@@ -61,7 +61,11 @@ namespace Microsoft.Extensions.AI
             if (request.ResponseFormat is { } format)
             {
                 request.ResponseFormat = null;
-                request.Text = new VllmResponsesTextOptions { Format = ToResponsesTextFormat(format) };
+                request.Text ??= new VllmResponsesTextOptions { Format = ToResponsesTextFormat(format) };
+            }
+
+            if (request.Text?.Format is not null)
+            {
                 request.ExtraBody?.Remove("structured_outputs");
                 if (request.ExtraBody is { Count: 0 })
                 {
@@ -70,24 +74,6 @@ namespace Microsoft.Extensions.AI
             }
 
             return request;
-        }
-
-        private static VllmResponsesTextFormat ToResponsesTextFormat(JsonElement chatFormat)
-        {
-            var type = chatFormat.TryGetProperty("type", out var typeElement) ? typeElement.GetString() ?? "json_object" : "json_object";
-            if (type == "json_schema" && chatFormat.TryGetProperty("json_schema", out var schema))
-            {
-                return new VllmResponsesTextFormat
-                {
-                    Type = "json_schema",
-                    Name = schema.TryGetProperty("name", out var name) ? name.GetString() : null,
-                    Description = schema.TryGetProperty("description", out var description) ? description.GetString() : null,
-                    Schema = schema.TryGetProperty("schema", out var body) ? body.Clone() : null,
-                    Strict = schema.TryGetProperty("strict", out var strict) && strict.ValueKind is JsonValueKind.True or JsonValueKind.False ? strict.GetBoolean() : null,
-                };
-            }
-
-            return new VllmResponsesTextFormat { Type = type };
         }
 
         internal static bool IsOfficialOpenAiEndpoint(string endpoint)

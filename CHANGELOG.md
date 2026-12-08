@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.43
+
+- Fix `VllmBaseChatClient.ToVllmResponsesRequest(...)` to map `ChatOptions.ResponseFormat` onto OpenAI Responses API's standard `text.format` (`{"type":"json_object"}` or flattened `{"type":"json_schema","name","description","schema","strict"}`) instead of emitting Chat Completions' top-level `response_format`.
+- Fixes HTTP 400 `Unknown parameter: 'response_format'. Expects 'text.format' instead of 'response_format'` on strict OpenAI Responses API providers (such as Alibaba Cloud DashScope / Bailian) across non-OpenAI clients including `VllmQwen3NextChatClient`.
+- Verified with offline serialization tests (streaming and non-streaming) and NativeAOT smoke tests.
+
 ## 2.0.40
 
 - Fix multimodal `ContentParts` serialization in `VllmApiMode.Responses` and `VllmApiMode.AnthropicMessages` (affecting `VllmQwen3NextChatClient` and other clients populating `ContentParts`).

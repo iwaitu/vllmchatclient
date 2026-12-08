@@ -128,6 +128,194 @@ public class ResponsesApiModeTests
         Assert.Contains(updates, u => u is UsageChatResponseUpdate usage && usage.Usage?.TotalTokenCount == 3);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BaseClient_And_Qwen3Next_ResponsesMode_JsonObject_ShouldSendTextFormatAndOmitResponseFormat(bool stream)
+    {
+        var nonStreamPayload = """
+            {"id":"resp-json","object":"response","created_at":1,"status":"completed","model":"qwen4-35b-a3b","output":[{"id":"msg-1","type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"ok\":true}"}]}]}
+            """;
+        var streamPayload = """
+            data: {"type":"response.created","sequence_number":0,"response":{"id":"resp-json","model":"qwen4-35b-a3b","created_at":1}}
+
+            data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg-1","output_index":0,"content_index":0,"delta":"{\"ok\":true}"}
+
+            data: {"type":"response.completed","sequence_number":2,"response":{"id":"resp-json","model":"qwen4-35b-a3b","created_at":1,"status":"completed"}}
+
+            data: [DONE]
+
+            """;
+
+        foreach (var useQwen3Next in new[] { false, true })
+        {
+            string? requestJson = null;
+            var handler = new CaptureHttpMessageHandler(async request =>
+            {
+                requestJson = request.Content is null ? null : await request.Content.ReadAsStringAsync();
+                return stream
+                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(streamPayload, Encoding.UTF8, "text/event-stream") }
+                    : JsonResponse(nonStreamPayload);
+            });
+
+            using var httpClient = new HttpClient(handler);
+            using IChatClient client = useQwen3Next
+                ? new VllmQwen3NextChatClient("https://dashscope.aliyuncs.com/compatible-mode/v1", "test-key", "qwen4-35b-a3b", httpClient, VllmApiMode.Responses)
+                : new TestVllmChatClient("http://localhost:8000/{0}/{1}", httpClient, VllmApiMode.Responses);
+
+            var options = new ChatOptions { ResponseFormat = ChatResponseFormat.Json };
+            if (stream)
+            {
+                await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")], options))
+                {
+                }
+            }
+            else
+            {
+                await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], options);
+            }
+
+            Assert.NotNull(requestJson);
+            using var doc = JsonDocument.Parse(requestJson!);
+            var root = doc.RootElement;
+            Assert.False(root.TryGetProperty("response_format", out _));
+            Assert.Equal("json_object", root.GetProperty("text").GetProperty("format").GetProperty("type").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task Qwen3Next_ResponsesMode_JsonSchema_ShouldFlattenIntoTextFormatAndOmitResponseFormat()
+    {
+        string? requestJson = null;
+        var handler = new CaptureHttpMessageHandler(async request =>
+        {
+            requestJson = request.Content is null ? null : await request.Content.ReadAsStringAsync();
+            return JsonResponse("""
+                {"id":"resp-schema","object":"response","created_at":1,"status":"completed","model":"qwen4-35b-a3b","output":[{"id":"msg-1","type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"name\":\"a\"}"}]}]}
+                """);
+        });
+
+        using var schemaDoc = JsonDocument.Parse("""{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}""");
+        using var httpClient = new HttpClient(handler);
+        using var client = new VllmQwen3NextChatClient(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "test-key",
+            "qwen4-35b-a3b",
+            httpClient,
+            VllmApiMode.Responses);
+
+        await client.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "hi")],
+            new ChatOptions { ResponseFormat = ChatResponseFormat.ForJsonSchema(schemaDoc.RootElement, "person", "desc") });
+
+        Assert.NotNull(requestJson);
+        using var doc = JsonDocument.Parse(requestJson!);
+        var root = doc.RootElement;
+        Assert.False(root.TryGetProperty("response_format", out _));
+        var fmt = root.GetProperty("text").GetProperty("format");
+        Assert.Equal("json_schema", fmt.GetProperty("type").GetString());
+        Assert.Equal("person", fmt.GetProperty("name").GetString());
+        Assert.Equal("desc", fmt.GetProperty("description").GetString());
+        Assert.True(fmt.GetProperty("strict").GetBoolean());
+        Assert.Equal("object", fmt.GetProperty("schema").GetProperty("type").GetString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BaseAndQwenClients_ResponsesMode_JsonObject_ShouldSendTextFormatWithoutResponseFormat(bool stream)
+    {
+        var requests = new List<string>();
+        var handler = new CaptureHttpMessageHandler(async request =>
+        {
+            requests.Add(request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync());
+            return stream
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """
+                        data: {"type":"response.created","sequence_number":0,"response":{"id":"resp-json","model":"qwen4-35b-a3b","created_at":1}}
+
+                        data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg-1","output_index":0,"content_index":0,"delta":"{\"ok\":true}"}
+
+                        data: {"type":"response.completed","sequence_number":2,"response":{"id":"resp-json","model":"qwen4-35b-a3b","created_at":1,"status":"completed","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}
+
+                        data: [DONE]
+
+                        """,
+                        Encoding.UTF8,
+                        "text/event-stream")
+                }
+                : JsonResponse("""{"id":"resp-json","object":"response","created_at":1,"status":"completed","model":"qwen4-35b-a3b","output":[{"id":"msg-1","type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"ok\":true}"}]}]}""");
+        });
+
+        using var httpClient = new HttpClient(handler);
+        using var baseClient = new TestVllmChatClient("http://localhost:8000/v1", httpClient, VllmApiMode.Responses);
+        using var qwenClient = new VllmQwen3NextChatClient("http://localhost:8000/v1", "test-key", "qwen4-35b-a3b", httpClient, VllmApiMode.Responses);
+
+        var options = new ChatOptions { ResponseFormat = ChatResponseFormat.Json };
+        foreach (var client in new IChatClient[] { baseClient, qwenClient })
+        {
+            if (stream)
+            {
+                await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")], options))
+                {
+                }
+            }
+            else
+            {
+                await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], options);
+            }
+        }
+
+        Assert.Equal(2, requests.Count);
+        foreach (var requestJson in requests)
+        {
+            using var doc = JsonDocument.Parse(requestJson);
+            var root = doc.RootElement;
+            Assert.False(root.TryGetProperty("response_format", out _));
+            Assert.Equal("json_object", root.GetProperty("text").GetProperty("format").GetProperty("type").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task BaseAndQwenClients_ResponsesMode_JsonSchema_ShouldSendFlattenedTextFormatWithoutResponseFormat()
+    {
+        var requests = new List<string>();
+        var handler = new CaptureHttpMessageHandler(async request =>
+        {
+            requests.Add(request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync());
+            return JsonResponse("""{"id":"resp-schema","object":"response","created_at":1,"status":"completed","model":"qwen4-35b-a3b","output":[{"id":"msg-1","type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"name\":\"Alice\"}"}]}]}""");
+        });
+
+        using var httpClient = new HttpClient(handler);
+        using var baseClient = new TestVllmChatClient("http://localhost:8000/v1", httpClient, VllmApiMode.Responses);
+        using var qwenClient = new VllmQwen3NextChatClient("http://localhost:8000/v1", "test-key", "qwen4-35b-a3b", httpClient, VllmApiMode.Responses);
+
+        using var schemaDoc = JsonDocument.Parse("""{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}""");
+        var options = new ChatOptions
+        {
+            ResponseFormat = ChatResponseFormat.ForJsonSchema(schemaDoc.RootElement, "person", "A single person payload")
+        };
+
+        await baseClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], options);
+        await qwenClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], options);
+
+        Assert.Equal(2, requests.Count);
+        foreach (var requestJson in requests)
+        {
+            using var doc = JsonDocument.Parse(requestJson);
+            var root = doc.RootElement;
+            Assert.False(root.TryGetProperty("response_format", out _));
+            var format = root.GetProperty("text").GetProperty("format");
+            Assert.Equal("json_schema", format.GetProperty("type").GetString());
+            Assert.Equal("person", format.GetProperty("name").GetString());
+            Assert.Equal("A single person payload", format.GetProperty("description").GetString());
+            Assert.True(format.GetProperty("strict").GetBoolean());
+            Assert.Equal("object", format.GetProperty("schema").GetProperty("type").GetString());
+        }
+    }
+
     private static HttpResponseMessage JsonResponse(string json)
     {
         return new HttpResponseMessage(HttpStatusCode.OK)

@@ -13,7 +13,7 @@ internal sealed class VllmResponsesRequest
     public object? ToolChoice { get; set; }
     [JsonPropertyName("response_format")]
     public JsonElement? ResponseFormat { get; set; }
-    /// <summary>Responses API structured output setting (<c>text.format</c>). Omitted unless a client explicitly maps a response format to it.</summary>
+    /// <summary>Responses API structured output setting (<c>text.format</c>), mapped from <see cref="ChatOptions.ResponseFormat"/> by <see cref="VllmBaseChatClient"/>.</summary>
     public VllmResponsesTextOptions? Text { get; set; }
     public VllmReasoningOptions? Reasoning { get; set; }
     public float? Temperature { get; set; }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.44
+
+- Fix `VllmBaseChatClient` Responses API streaming and non-streaming compatibility:
+  - Handle `response.reasoning_text.delta` in streaming (alongside `response.reasoning_summary_text.delta`) and `output[].content[].type == "reasoning_text"` in non-streaming (when `summary` is empty), fixing silent/missing reasoning streams on vLLM Qwen4 and Aliyun DashScope / Bailian.
+  - Handle `response.incomplete` (emit usage and `ChatFinishReason.Length`) and `response.failed` / `error` events with structured provider error messages.
+  - Skip W3C SSE metadata lines (`id:`, `retry:`, `event:`, comments) across all SSE streaming loops in `VllmBaseChatClient`, fixing `JsonException` on Bailian / DashScope Responses streams.
+  - Omit `structured_outputs` in `ToVllmResponsesRequest` when `text.format` is set (fixing HTTP 400 conflict on vLLM Responses endpoints) and forward `chat_template_kwargs`, `enable_thinking`, `preserve_thinking`, and `reasoning.effort`.
+- Extend `VllmQwen3NextChatClient` for Qwen4 (`qwen4*`) while preserving full backward compatibility for existing Qwen3 / Qwen3-Next / Qwen3-VL / Qwen3.5 / Qwen3.6 / Qwen3.8 models, and add `VllmQwen4ChatClient` for custom model aliases (e.g. `Qwen-local`).
+- Verified with offline unit tests, NativeAOT smoke tests, and live testing against both vLLM `Qwen-local` (`Qwen4-35B-A3B-FP8`) and Aliyun Bailian `qwen4-35b-a3b`.
+
 ## 2.0.43
 
 - Fix `VllmBaseChatClient.ToVllmResponsesRequest(...)` to map `ChatOptions.ResponseFormat` onto OpenAI Responses API's standard `text.format` (`{"type":"json_object"}` or flattened `{"type":"json_schema","name","description","schema","strict"}`) instead of emitting Chat Completions' top-level `response_format`.

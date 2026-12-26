@@ -335,7 +335,7 @@ namespace Microsoft.Extensions.AI
             while ((await streamReader.ReadLineAsync().ConfigureAwait(false)) is { } line)
 #endif
             {
-                if (string.IsNullOrWhiteSpace(line) || line.StartsWith(':'))
+                if (IsSseNonDataLine(line))
                 {
                     continue;
                 }
@@ -658,6 +658,7 @@ namespace Microsoft.Extensions.AI
             string? finalStatus = null;
             var responsesUsage = new VllmCompletionUsageAccumulator("input_tokens_details.cached_tokens");
             bool sawCompleted = false;
+            var reasoningContentBuffer = new System.Text.StringBuilder();
             var toolCallBuffers = new Dictionary<string, (string? Name, string? CallId, string Arguments)>(StringComparer.Ordinal);
 
             yield return new ChatResponseUpdate
@@ -685,7 +686,7 @@ namespace Microsoft.Extensions.AI
             while ((await streamReader.ReadLineAsync().ConfigureAwait(false)) is { } line)
 #endif
             {
-                if (string.IsNullOrWhiteSpace(line) || line.StartsWith(':') || line.StartsWith("event:", StringComparison.OrdinalIgnoreCase))
+                if (IsSseNonDataLine(line))
                 {
                     continue;
                 }
@@ -718,6 +719,7 @@ namespace Microsoft.Extensions.AI
 
                 if (finalStatus is not null && chunk.Type is
                     ("response.output_text.delta" or "response.reasoning_summary_text.delta" or
+                     "response.reasoning_text.delta" or
                      "response.output_item.added" or "response.output_item.done" or
                      "response.function_call_arguments.delta" or "response.function_call_arguments.done"))
                 {
@@ -734,8 +736,10 @@ namespace Microsoft.Extensions.AI
                         break;
 
                     case "response.reasoning_summary_text.delta":
+                    case "response.reasoning_text.delta":
                         if (!string.IsNullOrEmpty(chunk.Delta))
                         {
+                            reasoningContentBuffer.Append(chunk.Delta);
                             yield return BuildResponsesTextUpdate(responseId, modelId, chunk.Delta, thinking: true);
                         }
                         break;
@@ -781,33 +785,48 @@ namespace Microsoft.Extensions.AI
                                 {
                                     Name = name,
                                     Arguments = chunk.Item.Arguments ?? buffer.Arguments
-                                }, chunk.Item.CallId ?? buffer.CallId);
+                                }, chunk.Item.CallId ?? buffer.CallId, reasoningContentBuffer.Length > 0 ? reasoningContentBuffer.ToString() : null);
                             }
                             toolCallBuffers.Remove(key);
                         }
                         break;
 
                     case "response.completed":
-                        if (chunk.Response is { } completed)
+                    case "response.incomplete":
+                        if (chunk.Response is { } terminal)
                         {
-                            if (finalStatus is not null && completed.Status is not null && finalStatus != completed.Status)
+                            var terminalStatus = terminal.Status ?? (chunk.Type == "response.incomplete" ? "incomplete" : "completed");
+                            if (finalStatus is not null && terminalStatus is not null && finalStatus != terminalStatus)
                             {
                                 throw new InvalidOperationException("Responses emitted conflicting completion statuses.");
                             }
-                            finalStatus = completed.Status;
-                            if (!emittedText && !string.IsNullOrEmpty(completed.OutputText))
+                            finalStatus = terminalStatus;
+                            if (!emittedText && !string.IsNullOrEmpty(terminal.OutputText))
                             {
-                                yield return BuildResponsesTextUpdate(responseId, modelId, completed.OutputText, thinking: false);
+                                yield return BuildResponsesTextUpdate(responseId, modelId, terminal.OutputText, thinking: false);
                             }
 
-                            // response.completed 既是正常终止标志，也带这次响应的累计用量；先合并，循环结束后（finish 之前）只发一个用量更新。
-                            responsesUsage.Merge(completed.Usage);
+                            // response.completed / response.incomplete 既是正常/截断终止标志，也带累计用量；先合并，循环结束后（finish 之前）只发一个用量更新。
+                            responsesUsage.Merge(terminal.Usage);
                             sawCompleted = true;
                         }
                         break;
 
+                    case "response.failed":
+                        throw new InvalidOperationException(
+                            chunk.Response?.Error?.Message ??
+                            chunk.Error?.Message ??
+                            chunk.Message ??
+                            chunk.Text ??
+                            "Responses API streaming returned a failed response.");
+
                     case "error":
-                        throw new InvalidOperationException(chunk.Text ?? chunk.Delta ?? "Responses API streaming returned an error event.");
+                        throw new InvalidOperationException(
+                            chunk.Error?.Message ??
+                            chunk.Message ??
+                            chunk.Text ??
+                            chunk.Delta ??
+                            "Responses API streaming returned an error event.");
                 }
             }
 
@@ -820,7 +839,7 @@ namespace Microsoft.Extensions.AI
                     {
                         Name = buffered.Name,
                         Arguments = buffered.Arguments
-                    }, buffered.CallId);
+                    }, buffered.CallId, reasoningContentBuffer.Length > 0 ? reasoningContentBuffer.ToString() : null);
                 }
             }
             if (sawCompleted && responsesUsage.ToUsageDetails() is { } responsesFinalUsage)
@@ -1005,7 +1024,7 @@ namespace Microsoft.Extensions.AI
             while ((await streamReader.ReadLineAsync().ConfigureAwait(false)) is { } line)
 #endif
             {
-                if (string.IsNullOrWhiteSpace(line) || line.StartsWith(':') || line.StartsWith("event:", StringComparison.OrdinalIgnoreCase))
+                if (IsSseNonDataLine(line))
                 {
                     continue;
                 }
@@ -1330,7 +1349,7 @@ namespace Microsoft.Extensions.AI
             while ((await streamReader.ReadLineAsync().ConfigureAwait(false)) is { } line)
 #endif
             {
-                if (string.IsNullOrWhiteSpace(line) || line.StartsWith(':') || line.StartsWith("event:", StringComparison.OrdinalIgnoreCase))
+                if (IsSseNonDataLine(line))
                 {
                     continue;
                 }
@@ -1606,6 +1625,13 @@ namespace Microsoft.Extensions.AI
                delta?.ReasoningDetails is { Length: > 0 } ||
                delta?.ToolCalls is { Length: > 0 };
 
+        private static bool IsSseNonDataLine(string line)
+            => string.IsNullOrWhiteSpace(line) ||
+               line.StartsWith(':') ||
+               line.StartsWith("event:", StringComparison.OrdinalIgnoreCase) ||
+               line.StartsWith("id:", StringComparison.OrdinalIgnoreCase) ||
+               line.StartsWith("retry:", StringComparison.OrdinalIgnoreCase);
+
         private static ChatResponseUpdate BuildCompletionUpdate(string responseId, string? modelId, ChatFinishReason reason)
             => new()
             {
@@ -1760,11 +1786,25 @@ namespace Microsoft.Extensions.AI
 
                 if (string.Equals(item.Type, "reasoning", StringComparison.OrdinalIgnoreCase))
                 {
+                    int beforeLength = reasoning.Length;
                     foreach (var summary in item.Summary ?? [])
                     {
                         if (!string.IsNullOrEmpty(summary.Text))
                         {
                             reasoning.Append(summary.Text);
+                        }
+                    }
+
+                    if (reasoning.Length == beforeLength)
+                    {
+                        foreach (var part in item.Content ?? [])
+                        {
+                            if ((string.Equals(part.Type, "reasoning_text", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(part.Type, "text", StringComparison.OrdinalIgnoreCase)) &&
+                                !string.IsNullOrEmpty(part.Text))
+                            {
+                                reasoning.Append(part.Text);
+                            }
                         }
                     }
                     continue;
@@ -2619,7 +2659,12 @@ namespace Microsoft.Extensions.AI
                 Text = chatRequest.ResponseFormat is { } format
                     ? new VllmResponsesTextOptions { Format = ToResponsesTextFormat(format) }
                     : null,
-                Reasoning = chatRequest.Reasoning,
+                Reasoning = chatRequest.Reasoning ?? (!string.IsNullOrWhiteSpace(chatRequest.ReasoningEffort)
+                    ? new VllmReasoningOptions { Effort = chatRequest.ReasoningEffort }
+                    : null),
+                EnableThinking = chatRequest.EnableThinking,
+                PreserveThinking = chatRequest.PreserveThinking,
+                ChatTemplateKwargs = chatRequest.ChatTemplateKwargs,
                 Temperature = chatRequest.Temperature ?? chatRequest.Options?.temperature,
                 TopP = chatRequest.TopP ?? chatRequest.Options?.top_p,
                 MaxOutputTokens = chatRequest.MaxCompletionTokens ?? chatRequest.MaxTokens,
@@ -2627,9 +2672,15 @@ namespace Microsoft.Extensions.AI
 
             if (chatRequest.ExtraBody is { Count: > 0 })
             {
-                responseRequest.ExtraBody ??= new Dictionary<string, object?>();
                 foreach (var pair in chatRequest.ExtraBody)
                 {
+                    if (responseRequest.Text?.Format is not null &&
+                        string.Equals(pair.Key, "structured_outputs", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    responseRequest.ExtraBody ??= new Dictionary<string, object?>();
                     responseRequest.ExtraBody[pair.Key] = pair.Value;
                 }
             }

@@ -28,6 +28,9 @@ internal sealed class VllmResponsesResponse
 
     [JsonPropertyName("usage")]
     public VllmResponsesUsage? Usage { get; set; }
+
+    [JsonPropertyName("error")]
+    public VllmResponsesError? Error { get; set; }
 }
 
 internal sealed class VllmResponsesOutputItem
@@ -86,4 +89,19 @@ internal sealed class VllmInputTokensDetails
 {
     [JsonPropertyName("cached_tokens")]
     public JsonElement? CachedTokens { get; set; }
+}
+
+internal sealed class VllmResponsesError
+{
+    [JsonPropertyName("code")]
+    public string? Code { get; set; }
+
+    [JsonPropertyName("message")]
+    public string? Message { get; set; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; set; }
+
+    [JsonPropertyName("param")]
+    public string? Param { get; set; }
 }

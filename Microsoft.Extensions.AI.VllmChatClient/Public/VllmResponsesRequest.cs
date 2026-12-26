@@ -16,6 +16,9 @@ internal sealed class VllmResponsesRequest
     /// <summary>Responses API structured output setting (<c>text.format</c>), mapped from <see cref="ChatOptions.ResponseFormat"/> by <see cref="VllmBaseChatClient"/>.</summary>
     public VllmResponsesTextOptions? Text { get; set; }
     public VllmReasoningOptions? Reasoning { get; set; }
+    public bool? EnableThinking { get; set; }
+    public bool? PreserveThinking { get; set; }
+    public Dictionary<string, object?>? ChatTemplateKwargs { get; set; }
     public float? Temperature { get; set; }
     [JsonPropertyName("top_p")]
     public float? TopP { get; set; }

@@ -50,6 +50,7 @@ namespace Microsoft.Extensions.AI;
 [JsonSerializable(typeof(VllmResponsesOutputItem))]
 [JsonSerializable(typeof(VllmResponsesContentPart))]
 [JsonSerializable(typeof(VllmResponsesUsage))]
+[JsonSerializable(typeof(VllmResponsesError))]
 [JsonSerializable(typeof(VllmAnthropicMessagesRequest))]
 [JsonSerializable(typeof(VllmAnthropicMessage))]
 [JsonSerializable(typeof(VllmAnthropicTextBlock))]

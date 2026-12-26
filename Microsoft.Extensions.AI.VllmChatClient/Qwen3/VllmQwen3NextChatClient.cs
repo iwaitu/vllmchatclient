@@ -10,6 +10,8 @@ namespace Microsoft.Extensions.AI
     {
         protected override bool EnableLegacyToolCallTextFallback(ChatOptions? options) => true;
 
+        protected virtual bool ForceQwen4Profile => false;
+
         private bool UseAliyunThinkingParameter()
         {
             var endpoint = ApiChatEndpoint
@@ -30,6 +32,12 @@ namespace Microsoft.Extensions.AI
         {
             var modelName = GetUnqualifiedModelName(modelId);
             return modelName.StartsWith("qwen3.8", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsQwen4Model(string? modelId)
+        {
+            var modelName = GetUnqualifiedModelName(modelId);
+            return modelName.StartsWith("qwen4", StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool IsQwen3VlModel(string? modelId)
@@ -71,6 +79,21 @@ namespace Microsoft.Extensions.AI
                     nameof(options));
         }
 
+        private static string? GetQwen4ReasoningEffort(VllmChatOptions options)
+        {
+            if (string.IsNullOrWhiteSpace(options.ReasoningEffort))
+            {
+                return null;
+            }
+
+            var effort = options.ReasoningEffort.Trim().ToLowerInvariant();
+            return effort is "none" or "low" or "high" or "xhigh"
+                ? effort
+                : throw new ArgumentException(
+                    "Qwen4 reasoning_effort must be one of: none, low, high, xhigh.",
+                    nameof(options));
+        }
+
         private protected override VllmOpenAIChatRequest ToVllmChatRequest(IEnumerable<ChatMessage> messages, ChatOptions? options, bool stream)
         {
             var request = base.ToVllmChatRequest(messages, options, stream);
@@ -78,11 +101,14 @@ namespace Microsoft.Extensions.AI
             if (options is VllmChatOptions vllmOptions)
             {
                 var modelId = options?.ModelId ?? Metadata.DefaultModelId;
-                if (IsQwenDotModel(modelId))
+                var isQwen4 = ForceQwen4Profile || IsQwen4Model(modelId);
+                if (isQwen4 || IsQwenDotModel(modelId))
                 {
-                    var isQwen38 = IsQwen38Model(modelId);
-                    var supportsPreserveThinking = SupportsPreserveThinking(modelId);
-                    var reasoningEffort = isQwen38 ? GetQwen38ReasoningEffort(vllmOptions) : null;
+                    var isQwen38 = !isQwen4 && IsQwen38Model(modelId);
+                    var supportsPreserveThinking = isQwen4 || SupportsPreserveThinking(modelId);
+                    var reasoningEffort = isQwen4
+                        ? GetQwen4ReasoningEffort(vllmOptions)
+                        : (isQwen38 ? GetQwen38ReasoningEffort(vllmOptions) : null);
                     request.ReasoningEffort = reasoningEffort;
 
                     if (UseAliyunThinkingParameter())
@@ -136,9 +162,10 @@ namespace Microsoft.Extensions.AI
                     }
 
                     var modelId = options?.ModelId ?? Metadata.DefaultModelId;
+                    var isQwen4 = ForceQwen4Profile || IsQwen4Model(modelId);
                     var isSupported = mediaType == "video"
-                        ? IsQwen38Model(modelId)
-                        : IsQwenDotModel(modelId) || IsQwen3VlModel(modelId);
+                        ? isQwen4 || IsQwen38Model(modelId)
+                        : isQwen4 || IsQwenDotModel(modelId) || IsQwen3VlModel(modelId);
 
                     if (!isSupported)
                     {

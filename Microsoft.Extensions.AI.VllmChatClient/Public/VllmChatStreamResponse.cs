@@ -74,6 +74,12 @@ internal class VllmChatStreamResponse
 
     [JsonPropertyName("call_id")]
     public string? CallId { get; set; }
+
+    [JsonPropertyName("message")]
+    public string? Message { get; set; }
+
+    [JsonPropertyName("error")]
+    public VllmResponsesError? Error { get; set; }
 }
 
 internal class ChoiceChunk

@@ -510,7 +510,7 @@ namespace Microsoft.Extensions.AI
                         !string.IsNullOrEmpty(message.Content))
                     {
                         if (allowStructuredToolCallTextParsing &&
-                            ToolcallParser.ContainsJsonContainerStart(bufferMsg) &&
+                            CouldContainBareToolCall(bufferMsg) &&
                             !emittedToolCallUpdate)
                         {
                             withheldStructuredText = true;
@@ -525,6 +525,12 @@ namespace Microsoft.Extensions.AI
                         {
                             bufferToolCall += message.Content;
                             continue;
+                        }
+                        // A split "[" may have held back both the bracket and preceding prose.
+                        if (withheldStructuredText)
+                        {
+                            message.Content = bufferMsg;
+                            withheldStructuredText = false;
                         }
                         message.Content = message.Content.Replace("</think>", "");
                         thinking = false;
@@ -1993,6 +1999,12 @@ namespace Microsoft.Extensions.AI
                 RawRepresentation = message,
             };
         }
+
+        // Bare calls are objects or arrays of objects. Until the next non-space
+        // character arrives, a trailing '[' could start an array. A citation
+        // like [1] or a Markdown link cannot, so resume streaming immediately.
+        private static bool CouldContainBareToolCall(string text)
+            => text.Contains('{') || text.AsSpan().TrimEnd().EndsWith("[");
 
         private static bool AllowsTextToolCallParsing(ChatOptions? options)
             => options?.ToolMode is not NoneChatToolMode &&

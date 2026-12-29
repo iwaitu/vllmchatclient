@@ -8,6 +8,47 @@ namespace VllmChatClient.Test;
 public class Qwen4ChatClientTests
 {
     [Theory]
+    [InlineData("依据 [", "1]", "后续条款", "依据 [1]")]
+    [InlineData("依据", " [12][3]", "后续条款", "依据 [12][3]")]
+    [InlineData("[", "链接](url)", "后续条款", "[链接](url)")]
+    [InlineData("依据 [ ", " 2 ]", "后续条款", "依据 [  2 ]")]
+    public async Task StreamingWithTools_ReleasesCitationBeforeNextParagraph(
+        string first, string second, string next, string prefix)
+    {
+        var updates = await StreamWithTools(first, second, next);
+        var text = updates.Select(u => u.Text).Where(t => !string.IsNullOrEmpty(t)).ToArray();
+        Assert.Equal(prefix + next, string.Concat(text));
+        Assert.Equal(next, text.Last());
+        Assert.Empty(updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>());
+    }
+
+    [Fact]
+    public async Task StreamingWithTools_SplitArrayStillBecomesOneToolCall()
+    {
+        var updates = await StreamWithTools("[", " ", """{"name":"search","arguments":{"query":"[1]"}}""", "]");
+        var call = Assert.Single(updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>());
+        Assert.Equal("search", call.Name);
+        Assert.Equal("[1]", call.Arguments!["query"]?.ToString());
+        Assert.Empty(string.Concat(updates.Select(u => u.Text)));
+    }
+
+    private static async Task<List<ChatResponseUpdate>> StreamWithTools(params string[] pieces)
+    {
+        var sse = string.Concat(pieces.Select(content => "data: " + JsonSerializer.Serialize(
+            new { choices = new[] { new { delta = new { content }, index = 0 } } }) + "\n\n")) + "data: [DONE]\n\n";
+        using var http = new HttpClient(new CaptureHttpMessageHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+        })));
+        using var client = new VllmQwen4ChatClient("https://example.test/v1", "test", "Qwen-local", http);
+        var options = new ChatOptions { Tools = [AIFunctionFactory.Create((string query) => query, "search")] };
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "查询")], options))
+            updates.Add(update);
+        return updates;
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]
     [InlineData(false, false)]

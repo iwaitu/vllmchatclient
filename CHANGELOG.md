@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.45
+
+- Keep Chat Completions text streaming after citations such as `[1]` and Markdown links when tools are available. Preserve split brackets and continue parsing bare JSON tool calls, including arrays of objects.
+
 ## 2.0.44
 
 - Fix `VllmBaseChatClient` Responses API streaming and non-streaming compatibility:

@@ -300,6 +300,108 @@ public class Qwen4ChatClientTests
         Assert.Equal(ChatFinishReason.ToolCalls, finish);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Qwen3NextAndQwen4_AliyunChatCompletions_StructuredOutput_OmitsFormatAndStructuredOutputs(
+        bool useQwen4Client,
+        bool useJsonSchema)
+    {
+        string? requestJson = null;
+        var handler = new CaptureHttpMessageHandler(async request =>
+        {
+            requestJson = request.Content is null ? null : await request.Content.ReadAsStringAsync();
+            return JsonResponse("""
+                {"id":"chatcmpl-aliyun","object":"chat.completion","created":1,"model":"qwen4-35b-a3b","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"answer\":2}"}}]}
+                """);
+        });
+
+        using var httpClient = new HttpClient(handler);
+        using IChatClient client = useQwen4Client
+            ? new VllmQwen4ChatClient("https://dashscope.aliyuncs.com/compatible-mode/v1", "test-key", "qwen4-35b-a3b", httpClient, VllmApiMode.ChatCompletions)
+            : new VllmQwen3NextChatClient("https://dashscope.aliyuncs.com/compatible-mode/v1", "test-key", "qwen4-35b-a3b", httpClient, VllmApiMode.ChatCompletions);
+
+        using var schemaDoc = JsonDocument.Parse("""{"type":"object","properties":{"answer":{"type":"integer"}},"required":["answer"]}""");
+        var options = new ChatOptions
+        {
+            ResponseFormat = useJsonSchema
+                ? ChatResponseFormat.ForJsonSchema(schemaDoc.RootElement, "ans", "answer")
+                : ChatResponseFormat.Json
+        };
+
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "1+1?")], options);
+
+        Assert.NotNull(requestJson);
+        using var doc = JsonDocument.Parse(requestJson!);
+        var root = doc.RootElement;
+        Assert.Equal(
+            useJsonSchema ? "json_schema" : "json_object",
+            root.GetProperty("response_format").GetProperty("type").GetString());
+        Assert.False(root.TryGetProperty("format", out _));
+        Assert.False(root.TryGetProperty("extra_body", out var extra) && extra.TryGetProperty("structured_outputs", out _));
+    }
+
+    [Theory]
+    [InlineData("qwen3.8-max")]
+    [InlineData("qwen3.8-27b")]
+    public async Task Qwen38_ThinkingDisabled_IgnoresUnsupportedReasoningEffort(string modelId)
+    {
+        string? requestJson = null;
+        var handler = new CaptureHttpMessageHandler(async request =>
+        {
+            requestJson = request.Content is null ? null : await request.Content.ReadAsStringAsync();
+            return JsonResponse("""
+                {"id":"chatcmpl-qwen38","object":"chat.completion","created":1,"model":"qwen3.8-max","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}
+                """);
+        });
+
+        using var httpClient = new HttpClient(handler);
+        using var client = new VllmQwen3NextChatClient(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "test-key",
+            modelId,
+            httpClient,
+            VllmApiMode.ChatCompletions);
+
+        await client.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "hi")],
+            new VllmChatOptions { ThinkingEnabled = false, ReasoningEffort = "none" });
+
+        Assert.NotNull(requestJson);
+        using var doc = JsonDocument.Parse(requestJson!);
+        var root = doc.RootElement;
+        Assert.False(root.GetProperty("enable_thinking").GetBoolean());
+        Assert.False(root.TryGetProperty("reasoning_effort", out _));
+    }
+
+    [Fact]
+    public async Task Qwen38_ThinkingEnabled_InvalidReasoningEffort_StillThrows()
+    {
+        var called = false;
+        var handler = new CaptureHttpMessageHandler(_ =>
+        {
+            called = true;
+            return Task.FromResult(JsonResponse("{}"));
+        });
+
+        using var httpClient = new HttpClient(handler);
+        using var client = new VllmQwen3NextChatClient(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "test-key",
+            "qwen3.8-27b",
+            httpClient,
+            VllmApiMode.ChatCompletions);
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => client.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "hi")],
+            new VllmChatOptions { ThinkingEnabled = true, ReasoningEffort = "none" }));
+
+        Assert.False(called);
+        Assert.Contains("low, medium, xhigh", ex.Message);
+    }
+
     private static HttpResponseMessage JsonResponse(string json)
         => new(HttpStatusCode.OK)
         {

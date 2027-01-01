@@ -272,6 +272,142 @@ public class Gemini3ProviderCompatibilityTests
         Assert.True(enabled.GetBoolean());
     }
 
+    [Fact]
+    public async Task GeminiNative_VllmChatOptions_ThinkingDisabledAndMaxTokens_MapsToGenerationConfig()
+    {
+        const string responseJson = """
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [ { "text": "{\"ok\":true}" } ]
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ]
+}
+""";
+
+        var handler = new CaptureHandler(responseJson);
+        using var httpClient = new HttpClient(handler);
+        using var client = new VllmGemini3ChatClient(
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-key",
+            "gemini-4-helium",
+            httpClient);
+
+        _ = await client.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "Return JSON.")],
+            new VllmChatOptions
+            {
+                ThinkingEnabled = false,
+                MaxOutputTokens = 512,
+                ResponseFormat = ChatResponseFormat.Json
+            });
+
+        using var doc = JsonDocument.Parse(handler.LastRequestBody!);
+        var generationConfig = doc.RootElement.GetProperty("generationConfig");
+        Assert.Equal("low", generationConfig.GetProperty("thinkingConfig").GetProperty("thinkingLevel").GetString());
+        Assert.Equal(512, generationConfig.GetProperty("maxOutputTokens").GetInt32());
+        Assert.Equal("application/json", generationConfig.GetProperty("responseMimeType").GetString());
+    }
+
+    [Theory]
+    [InlineData("https://generativelanguage.googleapis.com/v1beta/openai", false, false)]
+    [InlineData("https://generativelanguage.googleapis.com/v1beta/openai", true, false)]
+    [InlineData("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", false, true)]
+    [InlineData("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", true, true)]
+    public async Task GeminiGoogleOpenAiCompat_EndpointAndRequest_UsesBearerResponseFormatReasoningEffortAndMaxTokens(
+        string endpoint,
+        bool useJsonSchema,
+        bool stream)
+    {
+        const string nonStreamJson = """
+{"id":"chatcmpl-g","object":"chat.completion","created":1,"model":"gemini-4-helium","choices":[{"index":0,"message":{"role":"assistant","content":"{\"ok\":true}"},"finish_reason":"stop"}]}
+""";
+        const string sse = """
+data: {"id":"chatcmpl-g","object":"chat.completion.chunk","created":1,"model":"gemini-4-helium","choices":[{"index":0,"delta":{"role":"assistant","content":"{\"ok\":true}"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+""";
+
+        var handler = new CaptureHandler(stream ? sse : nonStreamJson);
+        using var httpClient = new HttpClient(handler);
+        using var client = new VllmGemini3ChatClient(endpoint, "gemini-key", "gemini-4-helium", httpClient);
+
+        using var schemaDoc = JsonDocument.Parse("""{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}""");
+        var options = new VllmChatOptions
+        {
+            ThinkingEnabled = false,
+            MaxOutputTokens = 320,
+            Temperature = 0f,
+            ResponseFormat = useJsonSchema
+                ? ChatResponseFormat.ForJsonSchema(schemaDoc.RootElement, "flag", "boolean flag")
+                : ChatResponseFormat.Json
+        };
+
+        if (stream)
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Return JSON.")], options)) { }
+        }
+        else
+        {
+            _ = await client.GetResponseAsync([new ChatMessage(ChatRole.User, "Return JSON.")], options);
+        }
+
+        Assert.Equal("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", handler.LastRequestUri?.ToString());
+        Assert.Equal("Bearer", httpClient.DefaultRequestHeaders.Authorization?.Scheme);
+        Assert.Equal("gemini-key", httpClient.DefaultRequestHeaders.Authorization?.Parameter);
+        Assert.False(httpClient.DefaultRequestHeaders.Contains("x-goog-api-key"));
+
+        using var doc = JsonDocument.Parse(handler.LastRequestBody!);
+        var root = doc.RootElement;
+        Assert.Equal(
+            useJsonSchema ? "json_schema" : "json_object",
+            root.GetProperty("response_format").GetProperty("type").GetString());
+        Assert.Equal("low", root.GetProperty("reasoning_effort").GetString());
+        Assert.Equal(320, root.GetProperty("max_tokens").GetInt32());
+        Assert.Equal(0f, root.GetProperty("temperature").GetSingle());
+        Assert.False(root.TryGetProperty("format", out _));
+        Assert.False(root.TryGetProperty("options", out _));
+    }
+
+    [Fact]
+    public async Task OpenRouter_VllmChatOptions_ThinkingDisabledAndJsonFormat_SendsStandardOpenAiFields()
+    {
+        const string responseJson = """
+{"id":"chatcmpl-or","object":"chat.completion","created":1,"model":"google/gemini-3.1-pro-preview","choices":[{"index":0,"message":{"role":"assistant","content":"{\"ok\":true}"},"finish_reason":"stop"}]}
+""";
+
+        var handler = new CaptureHandler(responseJson);
+        using var httpClient = new HttpClient(handler);
+        using var client = new VllmGemini3ChatClient(
+            "https://openrouter.ai/api/v1",
+            "openrouter-key",
+            "google/gemini-3.1-pro-preview",
+            httpClient);
+
+        _ = await client.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "Return JSON.")],
+            new VllmChatOptions
+            {
+                ThinkingEnabled = false,
+                MaxOutputTokens = 256,
+                ResponseFormat = ChatResponseFormat.Json
+            });
+
+        using var doc = JsonDocument.Parse(handler.LastRequestBody!);
+        var root = doc.RootElement;
+        Assert.Equal("json_object", root.GetProperty("response_format").GetProperty("type").GetString());
+        Assert.Equal("low", root.GetProperty("reasoning_effort").GetString());
+        Assert.Equal(256, root.GetProperty("max_tokens").GetInt32());
+        Assert.False(root.TryGetProperty("format", out _));
+        Assert.False(root.TryGetProperty("options", out _));
+    }
+
     private sealed class SchemaFunction(string name, JsonElement schema = default) : AIFunction
     {
         public override string Name => name;

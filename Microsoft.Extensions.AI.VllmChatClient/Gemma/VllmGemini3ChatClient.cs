@@ -14,8 +14,6 @@ namespace Microsoft.Extensions.AI.VllmChatClient.Gemma
         [ThreadStatic]
         private static Dictionary<string,string>? _functionCallNameMap;
 
-        private static readonly JsonElement _schemalessJsonResponseFormatValue = JsonDocument.Parse("\"json\"").RootElement;
-
         /// <summary>关于客户端的元数据</summary>
         private readonly ChatClientMetadata _metadata;
 
@@ -50,39 +48,56 @@ namespace Microsoft.Extensions.AI.VllmChatClient.Gemma
             }
 
             // 检查是否使用 Gemini 原生 API
-            _useGeminiNativeApi = endpoint.Contains("generativelanguage.googleapis.com") ||
-                                  endpoint.Contains(":generateContent") ||
-                                  endpoint.Contains(":streamGenerateContent");
+            bool isExplicitOpenAiEndpoint =
+                endpoint.EndsWith("/openai", StringComparison.OrdinalIgnoreCase) ||
+                endpoint.Contains("/openai/", StringComparison.OrdinalIgnoreCase) ||
+                endpoint.Contains("/chat/completions", StringComparison.OrdinalIgnoreCase);
+
+            _useGeminiNativeApi = !isExplicitOpenAiEndpoint && (
+                endpoint.Contains("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase) ||
+                endpoint.Contains(":generateContent", StringComparison.OrdinalIgnoreCase) ||
+                endpoint.Contains(":streamGenerateContent", StringComparison.OrdinalIgnoreCase));
 
             // Gemini API 使用不同的端点格式：
             // https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent
-            
-            // 检查是否已经是完整的 Gemini API URL
-            if (endpoint.Contains(":generateContent") || endpoint.Contains(":streamGenerateContent"))
+            if (_useGeminiNativeApi)
             {
-                // 已经是完整 URL，直接使用
-                _apiChatEndpoint = endpoint;
-            }
-            // 检查是否是 v1beta 基础 URL
-            else if (endpoint.Contains("/v1beta") || endpoint.Contains("/v1alpha"))
-            {
-                // 构建 Gemini API 端点: /v1beta/models/{model}:generateContent
-                _apiChatEndpoint = $"{endpoint}/models/{modelId}:generateContent";
-            }
-            // 兼容旧的 OpenAI 格式配置（用于向后兼容）
-            else if (endpoint.Contains("/chat/completions"))
-            {
-                _apiChatEndpoint = endpoint;
-            }
-            else if (endpoint.Contains("/v1"))
-            {
-                // 如果已经包含 /v1，直接添加 /chat/completions
-                _apiChatEndpoint = endpoint + "/chat/completions";
+                // 检查是否已经是完整的 Gemini API URL
+                if (endpoint.Contains(":generateContent", StringComparison.OrdinalIgnoreCase) ||
+                    endpoint.Contains(":streamGenerateContent", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 已经是完整 URL，直接使用
+                    _apiChatEndpoint = endpoint;
+                }
+                // 检查是否是 v1beta 基础 URL
+                else if (endpoint.Contains("/v1beta", StringComparison.OrdinalIgnoreCase) ||
+                         endpoint.Contains("/v1alpha", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 构建 Gemini API 端点: /v1beta/models/{model}:generateContent
+                    _apiChatEndpoint = $"{endpoint}/models/{modelId}:generateContent";
+                }
+                else
+                {
+                    // 默认格式，使用占位符
+                    _apiChatEndpoint = endpoint + "/{0}/{1}";
+                }
             }
             else
             {
-                // 默认格式，使用占位符
-                _apiChatEndpoint = endpoint + "/{0}/{1}";
+                // OpenAI 兼容格式（包括 Google 的 /v1beta/openai 与 OpenRouter）
+                if (endpoint.Contains("/chat/completions", StringComparison.OrdinalIgnoreCase))
+                {
+                    _apiChatEndpoint = endpoint;
+                }
+                else if (endpoint.EndsWith("/openai", StringComparison.OrdinalIgnoreCase) ||
+                         endpoint.Contains("/v1", StringComparison.OrdinalIgnoreCase))
+                {
+                    _apiChatEndpoint = endpoint + "/chat/completions";
+                }
+                else
+                {
+                    _apiChatEndpoint = endpoint + "/{0}/{1}";
+                }
             }
 
             _httpClient = httpClient ?? VllmUtilities.SharedClient;
@@ -848,18 +863,38 @@ namespace Microsoft.Extensions.AI.VllmChatClient.Gemma
             };
 
         /// <summary>
-        /// 根据响应格式参数获取 VllmChatResponseFormat 对象
+        /// 将 MEAI ChatResponseFormat 映射为 OpenAI 兼容的 response_format 对象
         /// </summary>
-        private static JsonElement? ToVllmChatResponseFormat(ChatResponseFormat? format)
+        private static JsonElement? ToVllmOpenAIChatResponseFormat(ChatResponseFormat? format)
         {
-            if (format is ChatResponseFormatJson jsonFormat)
-            {
-                return jsonFormat.Schema ?? _schemalessJsonResponseFormatValue;
-            }
-            else
+            if (format is not ChatResponseFormatJson jsonFormat)
             {
                 return null;
             }
+
+            if (jsonFormat.Schema is JsonElement schema)
+            {
+                return JsonSerializer.SerializeToElement(
+                    new VllmResponseFormat
+                    {
+                        Type = "json_schema",
+                        JsonSchema = new VllmJsonSchemaResponseFormat
+                        {
+                            Name = string.IsNullOrWhiteSpace(jsonFormat.SchemaName) ? "response" : jsonFormat.SchemaName,
+                            Description = string.IsNullOrWhiteSpace(jsonFormat.SchemaDescription) ? null : jsonFormat.SchemaDescription,
+                            Schema = schema.Clone(),
+                            Strict = true,
+                        }
+                    },
+                    JsonContext.Default.VllmResponseFormat);
+            }
+
+            return JsonSerializer.SerializeToElement(
+                new VllmResponseFormat
+                {
+                    Type = "json_object"
+                },
+                JsonContext.Default.VllmResponseFormat);
         }
 
         /// <summary>
@@ -869,30 +904,22 @@ namespace Microsoft.Extensions.AI.VllmChatClient.Gemma
         {
             VllmOpenAIChatRequest request = new()
             {
-                Format = ToVllmChatResponseFormat(options?.ResponseFormat),
+                ResponseFormat = ToVllmOpenAIChatResponseFormat(options?.ResponseFormat),
                 Messages = messages.SelectMany(ToVllmChatRequestMessages).ToArray(),
                 Model = options?.ModelId ?? _metadata.DefaultModelId ?? string.Empty,
                 Stream = stream,
                 Tools = options?.ToolMode is not NoneChatToolMode && options?.Tools is { Count: > 0 } tools ? tools.OfType<AIFunction>().Select(ToVllmTool) : null,
             };
 
-            // 仅 Gemini 原生 API 使用 generationConfig
-            var generationConfig = _useGeminiNativeApi ? new Dictionary<string, object?>() : null;
-
-            // 处理 GeminiChatOptions 的 ReasoningLevel
+            bool isGoogleOpenAiCompat = _apiChatEndpoint.Contains("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase);
             if (options is GeminiChatOptions geminiOptions)
             {
-                if (_useGeminiNativeApi)
+                if (isGoogleOpenAiCompat)
                 {
-                    // Gemini 原生：通过 generationConfig.thinkingConfig 控制推理级别
                     if (geminiOptions.ReasoningLevel == GeminiReasoningLevel.Low)
                     {
-                        generationConfig!["thinkingConfig"] = new Dictionary<string, object?>
-                        {
-                            ["thinkingLevel"] = "low"
-                        };
+                        request.ReasoningEffort = "low";
                     }
-                    // Normal 级别使用默认行为（high），不需要显式设置
                 }
                 else
                 {
@@ -903,35 +930,42 @@ namespace Microsoft.Extensions.AI.VllmChatClient.Gemma
                     };
                 }
             }
-
-            if (options is not null)
+            else if (options is VllmChatOptions vllmOptions)
             {
-                if (options.Temperature is float temperature)
+                if (!vllmOptions.ThinkingEnabled)
                 {
-                    if (generationConfig is not null)
-                    {
-                        generationConfig["temperature"] = temperature;
-                    }
-                    (request.Options ??= new()).temperature = temperature;
+                    request.ReasoningEffort = "low";
                 }
-
-                if (options.TopP is float topP)
+                else if (!string.IsNullOrWhiteSpace(vllmOptions.ReasoningEffort))
                 {
-                    if (generationConfig is not null)
+                    var effort = vllmOptions.ReasoningEffort.Trim().ToLowerInvariant();
+                    if (effort is "low" or "medium" or "high")
                     {
-                        generationConfig["topP"] = topP;
+                        request.ReasoningEffort = effort;
                     }
-                    (request.Options ??= new()).top_p = topP;
+                }
+                else if (!isGoogleOpenAiCompat)
+                {
+                    request.Reasoning = new VllmReasoningOptions
+                    {
+                        Enabled = true
+                    };
                 }
             }
 
-            // 将 generationConfig 添加到 extra_body 中
-            if (generationConfig is { Count: > 0 })
+            if (options?.Temperature is float temperature)
             {
-                (request.Options ??= new()).extra_body = new Dictionary<string, object?>
-                {
-                    ["generationConfig"] = generationConfig
-                };
+                request.Temperature = temperature;
+            }
+
+            if (options?.TopP is float topP)
+            {
+                request.TopP = topP;
+            }
+
+            if (options?.MaxOutputTokens is int maxOutputTokens)
+            {
+                request.MaxTokens = maxOutputTokens;
             }
 
             return request;
@@ -1191,6 +1225,27 @@ namespace Microsoft.Extensions.AI.VllmChatClient.Gemma
                     };
                 }
             }
+            else if (options is VllmChatOptions vllmOptions)
+            {
+                if (!vllmOptions.ThinkingEnabled)
+                {
+                    genConfig.ThinkingConfig = new GeminiThinkingConfig
+                    {
+                        ThinkingLevel = "low"
+                    };
+                }
+                else if (!string.IsNullOrWhiteSpace(vllmOptions.ReasoningEffort))
+                {
+                    var effort = vllmOptions.ReasoningEffort.Trim().ToLowerInvariant();
+                    if (effort is "low" or "medium" or "high")
+                    {
+                        genConfig.ThinkingConfig = new GeminiThinkingConfig
+                        {
+                            ThinkingLevel = effort
+                        };
+                    }
+                }
+            }
 
             if (options?.Temperature is float temp)
             {
@@ -1200,6 +1255,11 @@ namespace Microsoft.Extensions.AI.VllmChatClient.Gemma
             if (options?.TopP is float topP)
             {
                 genConfig.TopP = topP;
+            }
+
+            if (options?.MaxOutputTokens is int maxOutputTokens)
+            {
+                genConfig.MaxOutputTokens = maxOutputTokens;
             }
 
             // 结构化输出

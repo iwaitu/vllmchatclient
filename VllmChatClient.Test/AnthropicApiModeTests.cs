@@ -872,6 +872,39 @@ public class AnthropicApiModeTests
         Assert.True(document.RootElement.TryGetProperty("response_format", out _));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClaudeClient_ChatCompletions_StructuredOutput_OmitsFormatAndStructuredOutputs(bool useJsonSchema)
+    {
+        var wire = new WireRecorder();
+        using var httpClient = new HttpClient(wire.Handler(
+            """{"id":"x","object":"chat.completion","model":"anthropic/claude-opus-4.6","choices":[{"index":0,"message":{"role":"assistant","content":"{}"},"finish_reason":"stop"}]}"""));
+        using var client = new VllmClaudeChatClient(
+            "https://openrouter.ai/api/v1",
+            "test-key",
+            "anthropic/claude-opus-4.6",
+            httpClient,
+            VllmApiMode.ChatCompletions);
+
+        var options = new ChatOptions
+        {
+            MaxOutputTokens = 128,
+            ResponseFormat = useJsonSchema ? SchemaFormat(EmailSchemaJson) : ChatResponseFormat.Json
+        };
+
+        await client.GetResponseAsync(EmailPrompt, options);
+
+        using var document = JsonDocument.Parse(wire.Body!);
+        var root = document.RootElement;
+        Assert.Equal(
+            useJsonSchema ? "json_schema" : "json_object",
+            root.GetProperty("response_format").GetProperty("type").GetString());
+        Assert.False(root.TryGetProperty("format", out _));
+        Assert.False(root.TryGetProperty("extra_body", out var extra) && extra.TryGetProperty("structured_outputs", out _));
+        Assert.False(root.TryGetProperty("output_config", out _));
+    }
+
     private static HttpResponseMessage JsonResponse(string json)
     {
         return new HttpResponseMessage(HttpStatusCode.OK)

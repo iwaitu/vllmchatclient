@@ -98,6 +98,17 @@ namespace Microsoft.Extensions.AI
         {
             var request = base.ToVllmChatRequest(messages, options, stream);
 
+            if (UseAliyunThinkingParameter() && request.ResponseFormat is not null)
+            {
+                request.Format = null;
+                if (request.ExtraBody is { } extra &&
+                    extra.Remove("structured_outputs") &&
+                    extra.Count == 0)
+                {
+                    request.ExtraBody = null;
+                }
+            }
+
             if (options is VllmChatOptions vllmOptions)
             {
                 var modelId = options?.ModelId ?? Metadata.DefaultModelId;
@@ -108,7 +119,7 @@ namespace Microsoft.Extensions.AI
                     var supportsPreserveThinking = isQwen4 || SupportsPreserveThinking(modelId);
                     var reasoningEffort = isQwen4
                         ? GetQwen4ReasoningEffort(vllmOptions)
-                        : (isQwen38 ? GetQwen38ReasoningEffort(vllmOptions) : null);
+                        : (isQwen38 && vllmOptions.ThinkingEnabled ? GetQwen38ReasoningEffort(vllmOptions) : null);
                     request.ReasoningEffort = reasoningEffort;
 
                     if (UseAliyunThinkingParameter())

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.46
+
+- `VllmQwen3NextChatClient` / `VllmQwen4ChatClient`: omit non-standard `format` and `extra_body.structured_outputs` when sending structured output (`response_format`) to Aliyun/DashScope Chat Completions endpoints, and ignore `ReasoningEffort` for `qwen3.8*` when `ThinkingEnabled` is `false`.
+- `VllmGemini3ChatClient`: recognize explicit Google OpenAI-compatible endpoints (`/v1beta/openai`, `/chat/completions`), send standard OpenAI `response_format` and top-level `temperature` / `top_p` / `max_tokens` (removing Ollama-style `format` / `options`), and map `VllmChatOptions` thinking/reasoning and `MaxOutputTokens` across both native and OpenAI-compatible modes.
+- `VllmClaudeChatClient`: omit non-standard `format` and `extra_body.structured_outputs` when sending structured output (`response_format`) in Chat Completions mode, while keeping native `AnthropicMessages` mode unchanged.
+
 ## 2.0.45
 
 - Keep Chat Completions text streaming after citations such as `[1]` and Markdown links when tools are available. Preserve split brackets and continue parsing bare JSON tool calls, including arrays of objects.

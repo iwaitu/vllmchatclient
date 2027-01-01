@@ -16,6 +16,17 @@ namespace Microsoft.Extensions.AI
         {
             var request = base.ToVllmChatRequest(messages, options, stream);
 
+            if (ApiMode == VllmApiMode.ChatCompletions && request.ResponseFormat is not null)
+            {
+                request.Format = null;
+                if (request.ExtraBody is { } extra &&
+                    extra.Remove("structured_outputs") &&
+                    extra.Count == 0)
+                {
+                    request.ExtraBody = null;
+                }
+            }
+
             // 支持 VllmChatOptions 的思维链开关（OpenRouter Claude API 使用 reasoning: {effort: "high"}）
             if (options is VllmChatOptions vllmOptions && vllmOptions.ThinkingEnabled)
             {
